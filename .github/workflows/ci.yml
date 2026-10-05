@@ -1,4 +1,4 @@
-name: Phase 0 checks
+name: Helix CI
 
 on:
   push:
