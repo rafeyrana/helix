@@ -1,0 +1,40 @@
+name: Phase 0 checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        with:
+          version: 0.6.11
+      - run: uv sync --locked
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked pytest -q
+      - run: uv build --wheel
+      - run: uv venv /tmp/helix-wheel
+      - run: uv pip install --python /tmp/helix-wheel/bin/python dist/*.whl
+      - run: /tmp/helix-wheel/bin/helix bench run smoke --runs-dir /tmp/helix-wheel-runs --json
+        working-directory: /tmp
+  tensor-cpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        with:
+          version: 0.6.11
+      - run: uv sync --locked --extra cpu
+      - run: uv run --locked --extra cpu pytest -q -m tensor
+      - run: uv run --locked --extra cpu python scripts/validate_hardware.py --device cpu

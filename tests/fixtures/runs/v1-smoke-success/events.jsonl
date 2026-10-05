@@ -1,0 +1,4 @@
+{"schema_version":1,"run_id":"run_fixture_v1","seq":0,"kind":"run.started","timestamp_utc":"2026-10-04T00:00:00Z","offset_ns":0,"attributes":{"workload":"fixture"}}
+{"schema_version":1,"run_id":"run_fixture_v1","seq":1,"kind":"case.started","timestamp_utc":"2026-10-04T00:00:00Z","offset_ns":1,"request_id":"req_fixture","attributes":{"case_index":0}}
+{"schema_version":1,"run_id":"run_fixture_v1","seq":2,"kind":"case.finished","timestamp_utc":"2026-10-04T00:00:00Z","offset_ns":2,"request_id":"req_fixture","attributes":{"case_index":0,"status":"succeeded"}}
+{"schema_version":1,"run_id":"run_fixture_v1","seq":3,"kind":"run.finished","timestamp_utc":"2026-10-04T00:00:00Z","offset_ns":3,"attributes":{"status":"succeeded"}}

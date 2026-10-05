@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "helix-inference"
+version = "0.1.0"
+description = "Reproducible experiments for LLM inference systems"
+requires-python = ">=3.12,<3.13"
+dependencies = ["pydantic>=2.10,<3", "typer>=0.15,<1"]
+
+[project.scripts]
+helix = "helix.cli:app"
+
+[project.optional-dependencies]
+cpu = ["torch==2.11.0", "numpy>=2,<3"]
+cuda = ["torch==2.11.0; sys_platform == 'linux' and platform_machine == 'x86_64'", "numpy>=2,<3"]
+
+[dependency-groups]
+dev = ["pytest>=8.3,<10", "ruff>=0.11,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/helix"]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform != 'darwin'" },
+  { index = "pytorch-cuda", extra = "cuda", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["tensor: requires PyTorch", "gpu: executes on an available accelerator"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

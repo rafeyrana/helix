@@ -1,0 +1,1 @@
+{"schema_version":1,"run_id":"run_fixture_v1","resolved":{"schema_version":1,"paths":{"runs_dir":"/fixture"},"benchmark":{"seed":42,"cases":1},"runtime":{"device":"cpu"}},"origins":{}}

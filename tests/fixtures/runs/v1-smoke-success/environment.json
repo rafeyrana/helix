@@ -1,0 +1,1 @@
+{"schema_version":1,"run_id":"run_fixture_v1","python":{"version":"3.12","executable":"fixture"},"helix_version":"0.1.0","platform":{"os":"fixture","machine":"fixture"},"dependencies":{},"invocation_cwd":"/fixture","git":{"sha":null,"dirty":null,"root":null},"diagnostics":[]}
