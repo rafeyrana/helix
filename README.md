@@ -2,7 +2,7 @@
 
 LLM inference control plane.
 
-## Implemented
+## Functionality
 
 - Experiment CLI with typed configuration, environment diagnostics, and workload discovery.
 - Reproducible benchmark runs with seeded inputs, named phase timings, and runtime provenance.
