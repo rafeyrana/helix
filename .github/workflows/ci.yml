@@ -2,42 +2,100 @@ name: Helix CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: helix-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  core:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    env:
+      HELIX_RUNTIME_DIR: ${{ runner.temp }}/helix-runtime
+      PYTORCH_ENABLE_MPS_FALLBACK: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: 0.6.11
-      - run: uv sync --locked
-      - run: bash -n scripts/setup_environment.sh
-      - run: uv run --locked ruff check .
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked pytest -q
-      - run: uv build --wheel
-      - run: uv venv /tmp/helix-wheel
-      - run: uv pip install --python /tmp/helix-wheel/bin/python dist/*.whl
-      - run: /tmp/helix-wheel/bin/helix bench run smoke --runs-dir /tmp/helix-wheel-runs --json
-        working-directory: /tmp
-  tensor-cpu:
+          enable-cache: false
+      - name: Install locked CPU environment
+        run: bash scripts/setup_environment.sh cpu
+      - name: Check source
+        run: |
+          bash -n scripts/setup_environment.sh
+          "$HELIX_RUNTIME_DIR/venv/bin/ruff" check --no-cache .
+          "$HELIX_RUNTIME_DIR/venv/bin/ruff" format --check --no-cache .
+      - name: Run tests
+        run: >-
+          "$HELIX_RUNTIME_DIR/venv/bin/python" -m pytest -q
+          --junitxml="${{ runner.temp }}/tests.xml"
+      - name: Validate real CPU execution
+        run: >-
+          "$HELIX_RUNTIME_DIR/venv/bin/python" scripts/validate_hardware.py
+          --device cpu --runs-dir "${{ runner.temp }}/cpu-runs"
+      - name: Save test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ matrix.os }}
+          path: ${{ runner.temp }}/tests.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  package:
+    name: Package
+    needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: 0.6.11
-      - run: bash scripts/setup_environment.sh cpu
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Test lightweight installation
+        run: uv run --locked pytest -q -m "not tensor"
+      - run: uv build --wheel
+      - run: uv venv --python 3.12 "${{ runner.temp }}/wheel-env"
+      - run: uv pip install --python "${{ runner.temp }}/wheel-env/bin/python" dist/*.whl
+      - name: Validate installed wheel without Torch
+        run: >-
+          "${{ runner.temp }}/wheel-env/bin/python" scripts/validate_install.py
+          --runs-dir "${{ runner.temp }}/wheel-runs"
+      - name: Deliver verified wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helix-wheel-${{ github.sha }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 14
+
+  ci:
+    name: CI
+    if: always()
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all checks
         env:
-          HELIX_RUNTIME_DIR: ${{ runner.temp }}/helix-runtime
-      - run: ${{ runner.temp }}/helix-runtime/venv/bin/python -m pytest -q -m tensor
-      - run: ${{ runner.temp }}/helix-runtime/venv/bin/python scripts/validate_hardware.py --device cpu
+          TEST_RESULT: ${{ needs.test.result }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
+        run: |
+          test "$TEST_RESULT" = success
+          test "$PACKAGE_RESULT" = success

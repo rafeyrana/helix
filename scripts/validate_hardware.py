@@ -1,9 +1,10 @@
 import argparse
 import json
-import shlex
-import subprocess
+import os
 import sys
 from pathlib import Path
+
+from _checks import run_json
 
 
 def main():
@@ -12,32 +13,11 @@ def main():
     parser.add_argument("--runs-dir", type=Path, default=Path("runs"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    runs_dir = args.runs_dir.expanduser().resolve()
+    env = os.environ | {"HELIX_RUNS_DIR": str(runs_dir)}
 
     def command(*arguments):
-        try:
-            result = subprocess.run(
-                [sys.executable, "-m", "helix", *arguments],
-                cwd=root,
-                check=True,
-                text=True,
-                capture_output=True,
-            )
-        except subprocess.CalledProcessError as error:
-            status = (
-                f"signal {-error.returncode}"
-                if error.returncode < 0
-                else f"exit {error.returncode}"
-            )
-            print(
-                f"Helix command failed ({status}): {shlex.join(error.cmd)}",
-                file=sys.stderr,
-            )
-            for output in (error.stdout, error.stderr):
-                if output:
-                    print(output.rstrip(), file=sys.stderr)
-            exit_code = 128 - error.returncode if error.returncode < 0 else error.returncode
-            raise SystemExit(exit_code) from None
-        return json.loads(result.stdout)
+        return run_json([sys.executable, "-m", "helix", *arguments], cwd=root, env=env)
 
     diagnostic = command("doctor", "--device", args.device, "--json")
     run = command(
@@ -47,7 +27,7 @@ def main():
         "--device",
         args.device,
         "--runs-dir",
-        str(args.runs_dir),
+        str(runs_dir),
         "--json",
     )
     if run["device"]["resolved"] != args.device:

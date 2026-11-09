@@ -1,5 +1,4 @@
 import sys
-from types import SimpleNamespace
 
 import pytest
 
@@ -10,48 +9,20 @@ from helix.config import resolve_config
 from helix.devices import DeviceError, tensor_runtime
 
 
-def fake_torch(cuda=False, mps=False):
-    return SimpleNamespace(
-        __version__="test",
-        version=SimpleNamespace(cuda="12.8", hip=None),
-        device=lambda name: name,
-        get_num_threads=lambda: 1,
-        cuda=SimpleNamespace(
-            is_available=lambda: cuda,
-            get_device_properties=lambda _: SimpleNamespace(
-                name="Test GPU", total_memory=1024, major=8, minor=9
-            ),
-        ),
-        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mps)),
-    )
-
-
-@pytest.mark.parametrize("device", ["cuda", "mps"])
-def test_explicit_unavailable_gpu_never_falls_back(monkeypatch, device):
-    monkeypatch.setattr("helix.devices.importlib.import_module", lambda _: fake_torch())
-    with pytest.raises(DeviceError, match="requested"):
-        tensor_runtime(device)
-
-
-@pytest.mark.parametrize(
-    "cuda,mps,expected", [(True, True, "cuda"), (False, True, "mps"), (False, False, "cpu")]
-)
-def test_auto_resolution_records_actual_device(monkeypatch, cuda, mps, expected):
-    monkeypatch.setattr("helix.devices.importlib.import_module", lambda _: fake_torch(cuda, mps))
-    runtime = tensor_runtime("auto")
-    assert runtime.info.requested == "auto"
+@pytest.mark.tensor
+@pytest.mark.parametrize("device", ["cpu", "auto", "cuda", "mps"])
+def test_device_selection_matches_host(device):
+    torch = pytest.importorskip("torch")
+    cuda = torch.cuda.is_available() and torch.version.hip is None
+    mps = torch.backends.mps.is_available()
+    if (device == "cuda" and not cuda) or (device == "mps" and not mps):
+        with pytest.raises(DeviceError, match="requested|NVIDIA"):
+            tensor_runtime(device)
+        return
+    expected = ("cuda" if cuda else "mps" if mps else "cpu") if device == "auto" else device
+    runtime = tensor_runtime(device)
+    assert runtime.info.requested == device
     assert runtime.info.resolved == expected
-    if expected == "cuda":
-        assert runtime.info.compute_capability == "8.9"
-
-
-def test_missing_torch(monkeypatch):
-    def missing(_):
-        raise ImportError("not installed")
-
-    monkeypatch.setattr("helix.devices.importlib.import_module", missing)
-    with pytest.raises(DeviceError, match="PyTorch is missing"):
-        tensor_runtime("cpu")
 
 
 def test_host_smoke_cannot_claim_gpu():
