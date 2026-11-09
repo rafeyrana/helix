@@ -24,7 +24,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     env:
-      HELIX_RUNTIME_DIR: ${{ runner.temp }}/helix-runtime
       PYTORCH_ENABLE_MPS_FALLBACK: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,7 +32,11 @@ jobs:
           version: 0.6.11
           enable-cache: false
       - name: Install locked CPU environment
-        run: bash scripts/setup_environment.sh cpu
+        env:
+          HELIX_RUNTIME_DIR: ${{ runner.temp }}/helix-runtime
+        run: |
+          printf 'HELIX_RUNTIME_DIR=%s\n' "$HELIX_RUNTIME_DIR" >> "$GITHUB_ENV"
+          bash scripts/setup_environment.sh cpu
       - name: Check source
         run: |
           bash -n scripts/setup_environment.sh
