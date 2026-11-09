@@ -45,6 +45,8 @@ def run_benchmark(
     *,
     clock: HostClock | None = None,
 ) -> tuple[Path, Summary]:
+    if workload.device.requested != config.settings.runtime.device:
+        raise ValueError("Workload requested device differs from configuration")
     clock = clock or HostClock()
     identity, directory = allocate(Path(config.settings.paths.runs_dir), workload.info.name, clock)
     origin, started = clock.now_ns(), clock.utc()
@@ -114,6 +116,8 @@ def run_benchmark(
                 if case_status != "succeeded":
                     status, error = case_status, case_error
                     break
+            if status == "succeeded" and len(rows) != config.settings.benchmark.cases:
+                raise ValueError("Workload produced fewer cases than requested")
         except KeyboardInterrupt as exception:
             if active_case:
                 raise

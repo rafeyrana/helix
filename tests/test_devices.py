@@ -6,6 +6,7 @@ import pytest
 from helix.bench.inspect import inspect_run
 from helix.bench.runner import run_benchmark
 from helix.bench.workloads import Smoke, TensorSmoke
+from helix.config import resolve_config
 from helix.devices import DeviceError, tensor_runtime
 
 
@@ -59,25 +60,27 @@ def test_host_smoke_cannot_claim_gpu():
 
 
 @pytest.mark.tensor
-def test_real_cpu_tensor_workload(config):
-    pytest.importorskip("torch")
-    path, summary = run_benchmark(config, TensorSmoke("cpu"))
-    assert summary.status == "succeeded"
-    assert summary.device.resolved == "cpu"
-    assert inspect_run(path)["integrity"] == "complete"
-
-
-@pytest.mark.tensor
-@pytest.mark.gpu
-@pytest.mark.parametrize("device", ["cuda", "mps"])
-def test_real_accelerator_workload(config, device):
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.gpu),
+        pytest.param("mps", marks=pytest.mark.gpu),
+    ],
+)
+def test_real_tensor_workload(tmp_path, device):
     torch = pytest.importorskip("torch")
-    available = torch.cuda.is_available() if device == "cuda" else torch.backends.mps.is_available()
-    if not available:
-        pytest.skip(f"{device} hardware unavailable")
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA hardware unavailable")
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS hardware unavailable")
+    config = resolve_config(overrides={"runtime.device": device}, cwd=tmp_path, environ={})
     path, summary = run_benchmark(config, TensorSmoke(device))
+    assert summary.status == "succeeded"
+    assert summary.device.requested == device
     assert summary.device.resolved == device
-    assert summary.device.timing_mode == f"host_synchronized_{device}"
+    expected_clock = "host_perf_counter" if device == "cpu" else f"host_synchronized_{device}"
+    assert summary.device.timing_mode == expected_clock
     assert inspect_run(path)["integrity"] == "complete"
 
 

@@ -1,5 +1,6 @@
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -13,13 +14,29 @@ def main():
     root = Path(__file__).resolve().parents[1]
 
     def command(*arguments):
-        result = subprocess.run(
-            [sys.executable, "-m", "helix", *arguments],
-            cwd=root,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "helix", *arguments],
+                cwd=root,
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+        except subprocess.CalledProcessError as error:
+            status = (
+                f"signal {-error.returncode}"
+                if error.returncode < 0
+                else f"exit {error.returncode}"
+            )
+            print(
+                f"Helix command failed ({status}): {shlex.join(error.cmd)}",
+                file=sys.stderr,
+            )
+            for output in (error.stdout, error.stderr):
+                if output:
+                    print(output.rstrip(), file=sys.stderr)
+            exit_code = 128 - error.returncode if error.returncode < 0 else error.returncode
+            raise SystemExit(exit_code) from None
         return json.loads(result.stdout)
 
     diagnostic = command("doctor", "--device", args.device, "--json")
@@ -33,9 +50,10 @@ def main():
         str(args.runs_dir),
         "--json",
     )
-    inspection = command("bench", "inspect", run["path"], "--json")
     if run["device"]["resolved"] != args.device:
-        raise RuntimeError("Selected hardware differs from requested validation target")
+        print("Selected hardware differs from requested validation target", file=sys.stderr)
+        raise SystemExit(1)
+    inspection = command("bench", "inspect", run["path"], "--json")
     print(json.dumps({"doctor": diagnostic, "run": run, "inspection": inspection}, sort_keys=True))
 
 

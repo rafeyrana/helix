@@ -99,3 +99,46 @@ def test_additive_phase_attributes_are_compatible(completed):
     next(row for row in rows if row["kind"] == "phase.finished")["attributes"]["future"] = True
     path.write_bytes(b"".join(json_bytes(row) + b"\n" for row in rows))
     assert inspect_run(completed)["integrity"] == "complete"
+
+
+@pytest.mark.parametrize("violation", ["phase_exceeds_case", "case_exceeds_events"])
+def test_rejects_impossible_case_timing(completed, violation):
+    rows, _ = read_jsonl(completed / "results.jsonl")
+    if violation == "phase_exceeds_case":
+        assert any(phase["duration_ns"] > 0 for phase in rows[0]["phases"])
+        rows[0]["duration_ns"] = 0
+        expected_code = "invalid_record"
+    else:
+        events, _ = read_jsonl(completed / "events.jsonl")
+        request_events = [e for e in events if e.get("request_id") == rows[0]["request_id"]]
+        rows[0]["duration_ns"] = (
+            request_events[-1]["offset_ns"] - request_events[0]["offset_ns"] + 1
+        )
+        expected_code = "case_timing"
+    (completed / "results.jsonl").write_bytes(b"".join(json_bytes(row) + b"\n" for row in rows))
+    durations = [row["duration_ns"] for row in rows]
+    summary = read_json(completed / "summary.json")
+    summary["completed_case_timing"] = {
+        "count": len(durations),
+        "total_ns": sum(durations),
+        "min_ns": min(durations),
+        "max_ns": max(durations),
+        "mean_ns": sum(durations) / len(durations),
+    }
+    atomic_json(completed / "summary.json", summary)
+    report = inspect_run(completed)
+    assert report["integrity"] == "invalid"
+    assert any(d["code"] == expected_code for d in report["diagnostics"])
+
+
+@pytest.mark.parametrize("violation", ["before_execution_finished", "after_terminal_event"])
+def test_rejects_impossible_run_timing(completed, violation):
+    summary = read_json(completed / "summary.json")
+    events, _ = read_jsonl(completed / "events.jsonl")
+    summary["duration_ns"] = (
+        0 if violation == "before_execution_finished" else events[-1]["offset_ns"] + 1
+    )
+    atomic_json(completed / "summary.json", summary)
+    report = inspect_run(completed)
+    assert report["integrity"] == "invalid"
+    assert any(d["code"] == "run_timing" for d in report["diagnostics"])

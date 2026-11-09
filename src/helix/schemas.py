@@ -132,6 +132,8 @@ class CaseResult(Record):
             raise ValueError("Only successful cases can omit error metadata")
         if self.status == "succeeded" and any(p.status != "succeeded" for p in self.phases):
             raise ValueError("A successful case cannot contain a failed phase")
+        if any(phase.duration_ns > self.duration_ns for phase in self.phases):
+            raise ValueError("Phase duration exceeds case duration")
         return self
 
 

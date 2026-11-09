@@ -5,7 +5,7 @@ import pytest
 
 from helix.artifacts import json_bytes
 from helix.ids import request_id, run_id
-from helix.schemas import Counts, Event, TimingSummary
+from helix.schemas import CaseResult, Counts, Event, TimingSummary
 from helix.timing import elapsed_ns
 
 
@@ -46,3 +46,24 @@ def test_record_validation():
 def test_timing_summary_rejects_invalid_measurements():
     with pytest.raises(ValueError):
         TimingSummary(count=1, total_ns=1, min_ns=1, max_ns=1, mean_ns=float("inf"))
+
+
+def test_case_rejects_phase_longer_than_execution():
+    with pytest.raises(ValueError, match="Phase duration exceeds case duration"):
+        CaseResult(
+            run_id="run_test",
+            request_id="req_test",
+            case_index=0,
+            status="succeeded",
+            duration_ns=1,
+            outputs={},
+            phases=[
+                {
+                    "phase_id": "0",
+                    "name": "work",
+                    "status": "succeeded",
+                    "duration_ns": 2,
+                    "clock": "host_perf_counter",
+                }
+            ],
+        )

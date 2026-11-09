@@ -1,8 +1,6 @@
 from collections import Counter
 from pathlib import Path
 
-from pydantic import ValidationError
-
 from helix.artifacts import read_json, read_jsonl
 from helix.bench.runner import ARTIFACTS
 from helix.config import ConfigurationSnapshot
@@ -24,17 +22,17 @@ def inspect_run(directory: Path) -> dict:
     def issue(code, message, file=None, line=None):
         diagnostics.append({"code": code, "message": str(message), "file": file, "line": line})
 
-    def load(name, model=None):
+    def load(name, model):
         try:
             raw = read_json(directory / name)
             if type(raw.get("schema_version")) is not int or raw["schema_version"] != 1:
                 issue("unsupported", "Expected schema_version 1", name)
                 return None
-            return model.model_validate(raw) if model else raw
+            return model.model_validate(raw)
         except FileNotFoundError as error:
             issue("missing_record", error, name)
             return None
-        except (OSError, ValueError, ValidationError) as error:
+        except (OSError, ValueError) as error:
             issue("invalid_record", error, name)
             return None
 
@@ -128,7 +126,7 @@ def inspect_run(directory: Path) -> dict:
                 if rid not in starts or rid in finishes:
                     issue("case_lifecycle", "Unmatched or duplicate case finish", "events.jsonl")
                 finishes[rid] = event
-            elif event.kind in ("phase.started", "phase.finished"):
+            else:
                 key = rid, attributes.get("phase_id")
                 if not isinstance(key[1], str) or not isinstance(attributes.get("phase"), str):
                     issue("phase_payload", "Phase requires string name and ID", "events.jsonl")
@@ -172,6 +170,8 @@ def inspect_run(directory: Path) -> dict:
             or finished.attributes.get("status") != row.status
         ):
             issue("case_result", "Result differs from its lifecycle events", "results.jsonl")
+        elif row.duration_ns > finished.offset_ns - started.offset_ns:
+            issue("case_timing", "Case duration exceeds its lifecycle span", "results.jsonl")
         if len({p.phase_id for p in row.phases}) != len(row.phases):
             issue("phase_result", "Duplicate phase ID in result", "results.jsonl")
         for phase in row.phases:
@@ -185,8 +185,6 @@ def inspect_run(directory: Path) -> dict:
             observed = phases.get((row.request_id, phase.phase_id), {})
             if any(observed.get(key) != value for key, value in expected.items()):
                 issue("phase_result", "Result phase differs from its event", "results.jsonl")
-        if row.status == "succeeded" and any(p.status != "succeeded" for p in row.phases):
-            issue("case_status", "Successful case contains a non-successful phase", "results.jsonl")
     if manifest.status != "running":
         summary = load("summary.json", Summary)
         if summary:
@@ -200,6 +198,14 @@ def inspect_run(directory: Path) -> dict:
                 or summary.finished_at_utc != manifest.finished_at_utc
             ):
                 issue("summary", "Summary differs from manifest", "summary.json")
+            execution_end = max(
+                (e.offset_ns for e in events if e.kind in ("run.started", "case.finished")),
+                default=0,
+            )
+            if summary.duration_ns < execution_end or (
+                len(run_finishes) == 1 and summary.duration_ns > run_finishes[0].offset_ns
+            ):
+                issue("run_timing", "Run duration falls outside its execution span", "summary.json")
             actual = Counter(row.status for row in results)
             counts = summary.counts
             if (

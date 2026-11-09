@@ -4,9 +4,11 @@ from pathlib import Path
 import pytest
 
 from helix.artifacts import ArtifactError, JsonlWriter, read_json, read_jsonl
+from helix.bench.base import WorkloadCase
 from helix.bench.inspect import inspect_run
 from helix.bench.runner import run_benchmark
 from helix.bench.workloads import Smoke
+from helix.config import resolve_config
 
 
 class JumpingWallClock:
@@ -51,6 +53,51 @@ def test_success_repeatability_and_local_rng(config):
 def test_wall_clock_jump_does_not_corrupt_durations(config):
     path, summary = run_benchmark(config, Smoke("cpu"), clock=JumpingWallClock())
     assert summary.duration_ns > 0
+    assert inspect_run(path)["integrity"] == "complete"
+
+
+def test_device_mismatch_fails_before_allocation(config):
+    selected = resolve_config(overrides={"runtime.device": "mps"}, cwd=config.cwd, environ={})
+    with pytest.raises(ValueError, match="Workload requested device differs from configuration"):
+        run_benchmark(selected, Smoke("cpu"))
+    assert not Path(selected.settings.paths.runs_dir).exists()
+
+
+def test_auto_device_preserves_requested_and_resolved_identity(config):
+    selected = resolve_config(overrides={"runtime.device": "auto"}, cwd=config.cwd, environ={})
+    path, summary = run_benchmark(selected, Smoke("auto"))
+    assert summary.device.requested == "auto"
+    assert summary.device.resolved == "cpu"
+    assert inspect_run(path)["integrity"] == "complete"
+
+
+@pytest.mark.parametrize("count", [0, 2, 4])
+def test_wrong_case_count_records_failure(config, count):
+    class WrongCount(Smoke):
+        def cases(self, settings):
+            for index in range(count):
+                yield WorkloadCase(index, {"case_index": index, "values": [1, 2, 3]})
+
+    path, summary = run_benchmark(config, WrongCount("cpu"))
+    assert summary.status == "failed"
+    assert summary.error.type == "ValueError"
+    assert summary.counts.requested == 3
+    assert summary.counts.attempted == min(count, 3)
+    assert inspect_run(path)["integrity"] == "complete"
+
+
+def test_nested_phases_can_overlap_without_invalidating_case(config):
+    class Nested(Smoke):
+        def execute(self, case, context):
+            with context.phase("outer"):
+                with context.phase("middle"):
+                    with context.phase("inner"):
+                        pass
+            return {}
+
+    path, _ = run_benchmark(config, Nested("cpu"), clock=JumpingWallClock())
+    row = read_jsonl(path / "results.jsonl")[0][0]
+    assert sum(phase["duration_ns"] for phase in row["phases"]) > row["duration_ns"]
     assert inspect_run(path)["integrity"] == "complete"
 
 
@@ -107,8 +154,6 @@ def test_event_write_failure_is_not_a_workload_success(config, monkeypatch):
 
 
 def test_original_error_survives_writer_cleanup(config, monkeypatch):
-    from helix.artifacts import JsonlWriter
-
     original = JsonlWriter.write
 
     def fail(self, value):
