@@ -7,6 +7,7 @@ Reproducible experiments for inference engineering.
 - Typed configuration and environment/device diagnostics.
 - Seeded workloads, named timings, runtime provenance, and versioned JSON/JSONL records.
 - CPU/CUDA/MPS tensor validation and read-only run inspection.
+- A standalone Rust inspector for existing v1 run artifacts.
 
 Model generation, KV-cache experiments, and request serving are not implemented yet.
 
@@ -30,10 +31,30 @@ pytest -q
 On macOS the CPU install also supports MPS; select `--device mps`.
 For NVIDIA hosts, install with `cuda` and validate with `--device cuda`.
 
+## Rust inspector
+
+With rustup installed, the repository selects its pinned Rust toolchain:
+
+```bash
+export CARGO_TARGET_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/helix/cargo-target"
+cargo build --release --locked --bin helix-inspect
+"$CARGO_TARGET_DIR/release/helix-inspect" /absolute/path/to/run
+```
+
+The inspector checks record schemas, identities, lifecycle events, phase timings,
+and summary consistency. It prints JSON and exits 0 only for a complete successful
+run. It does not execute models or verify opaque workload outputs. JSONL is read
+line by line; memory still grows with request/phase identities and diagnostics.
+Counters and duration sums above `u64::MAX` are reported as unsupported; JSON
+nesting is limited to 128 levels. The Python CLI remains available.
+Rust enforces numeric types, nonnegative counters/device integers, and UTC
+RFC3339 timestamp strings; legacy Python coercions are not supported.
+
 ## Checks
 
 [CI](.github/workflows/ci.yml) tests Linux/macOS with real CPU tensors,
-checks a clean wheel installation without Torch, and saves test results and
-the verified wheel as build artifacts. The `CI` check succeeds only when all
+checks Rust formatting/lints/tests, and compares both inspectors on real runs from
+a clean Python wheel installation without Torch. It saves test results, the wheel,
+and executable-preserving Rust archives. The `CI` check succeeds only when all
 jobs pass. GPU cases require available hardware; explicit hardware validation
 fails if the selected device is unavailable. There is no automated deployment.
