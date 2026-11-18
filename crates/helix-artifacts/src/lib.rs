@@ -1,8 +1,8 @@
 //! Read-only validation of Helix v1 benchmark artifacts.
 //!
 //! JSONL input is read one physical line at a time. Memory is proportional to
-//! request/phase identities, diagnostics, and the largest record, not constant.
-//! There is no fixed memory cap. Counters and durations above u64::MAX, including
+//! request/phase identities and the largest record, within bounded input limits.
+//! These are input limits, not a process RSS guarantee. Counters above u64::MAX, including
 //! an overflowing sum of durations, are explicitly unsupported by this port.
 //! JSON nesting is limited to 128 levels.
 //! Outputs are opaque JSON: this inspector does not verify hashes or execution.
@@ -15,10 +15,56 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 type Diagnostics = Vec<Value>;
+
+const MAX_DIAGNOSTICS: usize = 256;
+
+struct ReadBudget {
+    remaining: u64,
+    record_bytes: u64,
+    stopped: bool,
+}
+
+impl Default for ReadBudget {
+    fn default() -> Self {
+        Self {
+            remaining: 64 * 1024 * 1024,
+            record_bytes: 1024 * 1024,
+            stopped: false,
+        }
+    }
+}
+
+impl ReadBudget {
+    fn read_limit(&self) -> u64 {
+        self.remaining.min(self.record_bytes) + 1
+    }
+
+    fn consume(
+        &mut self,
+        bytes: usize,
+        file: &str,
+        line: Option<u64>,
+        diagnostics: &mut Diagnostics,
+    ) -> bool {
+        if bytes as u64 > self.remaining || bytes as u64 > self.record_bytes {
+            self.stopped = true;
+            issue(
+                diagnostics,
+                "resource_limit",
+                "Input exceeds the cumulative byte or record-size limit",
+                file,
+                line,
+            );
+            return false;
+        }
+        self.remaining -= bytes as u64;
+        true
+    }
+}
 
 fn issue(
     diagnostics: &mut Diagnostics,
@@ -27,6 +73,16 @@ fn issue(
     file: &str,
     line: Option<u64>,
 ) {
+    if diagnostics.len() >= MAX_DIAGNOSTICS {
+        return;
+    }
+    if diagnostics.len() == MAX_DIAGNOSTICS - 1 {
+        diagnostics.push(json!({
+            "code": "resource_limit", "message": "Diagnostic limit reached; inspection stopped",
+            "file": file, "line": line,
+        }));
+        return;
+    }
     diagnostics.push(json!({
         "code": code, "message": message.to_string(), "file": file, "line": line,
     }));
@@ -194,9 +250,13 @@ fn decode<T: DeserializeOwned>(
 fn load<T: DeserializeOwned>(
     directory: &Path,
     name: &str,
+    budget: &mut ReadBudget,
     diagnostics: &mut Diagnostics,
     validate: impl FnOnce(&T) -> Result<(), &'static str>,
 ) -> Option<T> {
+    if budget.stopped || diagnostics.len() >= MAX_DIAGNOSTICS {
+        return None;
+    }
     let file = match File::open(directory.join(name)) {
         Ok(file) => file,
         Err(error) => {
@@ -209,7 +269,26 @@ fn load<T: DeserializeOwned>(
             return None;
         }
     };
-    let raw = match json::read(BufReader::new(file)) {
+    let raw = read_document(file, name, budget, diagnostics)?;
+    decode(raw, name, None, diagnostics, validate)
+}
+
+fn read_document(
+    input: impl Read,
+    name: &str,
+    budget: &mut ReadBudget,
+    diagnostics: &mut Diagnostics,
+) -> Option<Value> {
+    let mut bytes = Vec::new();
+    if let Err(error) = input.take(budget.read_limit()).read_to_end(&mut bytes) {
+        budget.stopped = true;
+        issue(diagnostics, "invalid_record", error, name, None);
+        return None;
+    }
+    if !budget.consume(bytes.len(), name, None, diagnostics) {
+        return None;
+    }
+    let raw = match json::read(bytes.as_slice()) {
         Ok(raw) if raw.is_object() => raw,
         Ok(_) => {
             issue(
@@ -226,15 +305,19 @@ fn load<T: DeserializeOwned>(
             return None;
         }
     };
-    decode(raw, name, None, diagnostics, validate)
+    Some(raw)
 }
 
 fn read_stream(
     directory: &Path,
     name: &str,
+    budget: &mut ReadBudget,
     diagnostics: &mut Diagnostics,
-    mut visit: impl FnMut(Value, u64, &mut Diagnostics),
+    visit: impl FnMut(Value, u64, &mut Diagnostics),
 ) {
+    if budget.stopped || diagnostics.len() >= MAX_DIAGNOSTICS {
+        return;
+    }
     let file = match File::open(directory.join(name)) {
         Ok(file) => file,
         Err(error) => {
@@ -247,18 +330,40 @@ fn read_stream(
             return;
         }
     };
-    let mut reader = BufReader::new(file);
+    scan_stream(file, name, budget, diagnostics, visit);
+}
+
+fn scan_stream(
+    input: impl Read,
+    name: &str,
+    budget: &mut ReadBudget,
+    diagnostics: &mut Diagnostics,
+    mut visit: impl FnMut(Value, u64, &mut Diagnostics),
+) {
+    // Limit the underlying file too: BufReader must not read ahead beyond the
+    // cumulative budget. One extra byte distinguishes an exact fit from excess.
+    let mut reader = BufReader::new(input.take(budget.remaining + 1));
     let mut bytes = Vec::new();
     let mut line = 0_u64;
     loop {
+        if diagnostics.len() >= MAX_DIAGNOSTICS {
+            break;
+        }
         bytes.clear();
-        match reader.read_until(b'\n', &mut bytes) {
+        match (&mut reader)
+            .take(budget.read_limit())
+            .read_until(b'\n', &mut bytes)
+        {
             Ok(0) => break,
             Ok(_) => line += 1,
             Err(error) => {
+                budget.stopped = true;
                 issue(diagnostics, "stream_io", error, name, Some(line + 1));
                 break;
             }
+        }
+        if !budget.consume(bytes.len(), name, Some(line), diagnostics) {
+            break;
         }
         let terminated = bytes.last() == Some(&b'\n');
         let raw = match json::read(bytes.as_slice()) {
@@ -869,6 +974,10 @@ fn absolute_directory(directory: &Path) -> PathBuf {
 /// Inspect fixed v1 artifact filenames without executing a workload or changing
 /// the run. A complete report certifies artifact consistency, not output truth.
 pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
+    inspect_with_budget(directory, ReadBudget::default())
+}
+
+fn inspect_with_budget(directory: &Path, mut budget: ReadBudget) -> Value {
     let directory = absolute_directory(directory);
     let mut report = json!({
         "path": directory.to_string_lossy(), "recorded_status": null,
@@ -878,12 +987,13 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
     let Some(manifest) = load::<Manifest>(
         &directory,
         "manifest.json",
+        &mut budget,
         &mut diagnostics,
         Manifest::validate,
     ) else {
         if diagnostics
             .iter()
-            .any(|issue| issue["code"] == "unsupported")
+            .any(|issue| issue["code"] == "unsupported" || issue["code"] == "resource_limit")
         {
             report["integrity"] = json!("unsupported");
         } else if directory.is_dir()
@@ -921,6 +1031,7 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
     let config = load::<ConfigurationSnapshot>(
         &directory,
         "config.json",
+        &mut budget,
         &mut diagnostics,
         ConfigurationSnapshot::validate,
     );
@@ -947,6 +1058,7 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
     if let Some(environment) = load::<Environment>(
         &directory,
         "environment.json",
+        &mut budget,
         &mut diagnostics,
         Environment::validate,
     ) && environment.run_id != manifest.run_id
@@ -963,6 +1075,7 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
     read_stream(
         &directory,
         "events.jsonl",
+        &mut budget,
         &mut diagnostics,
         |raw, line, diagnostics| {
             // Preserve the parsed attribute values: from_value::<Value> would
@@ -993,6 +1106,7 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
     read_stream(
         &directory,
         "results.jsonl",
+        &mut budget,
         &mut diagnostics,
         |raw, line, diagnostics| {
             if let Some(row) = decode::<CaseResult>(
@@ -1011,6 +1125,7 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
         if let Some(summary) = load::<Summary>(
             &directory,
             "summary.json",
+            &mut budget,
             &mut diagnostics,
             Summary::validate,
         ) {
@@ -1109,7 +1224,7 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
     }
     let integrity = if diagnostics
         .iter()
-        .any(|issue| issue["code"] == "unsupported")
+        .any(|issue| issue["code"] == "unsupported" || issue["code"] == "resource_limit")
     {
         "unsupported"
     } else if manifest.status == Status::Running {
@@ -1143,7 +1258,249 @@ pub fn inspect_run(directory: &std::path::Path) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::mean_ns;
+    use super::{
+        MAX_DIAGNOSTICS, ReadBudget, inspect_with_budget, issue, load, mean_ns, read_document,
+        read_stream, scan_stream,
+    };
+    use std::cell::Cell;
+    use std::fs;
+    use std::io::{self, Read};
+    use std::path::Path;
+
+    struct Counted<'a> {
+        bytes_read: &'a Cell<usize>,
+        maximum: usize,
+        pattern: &'static [u8],
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let count = bytes.len().min(17);
+            let start = self.bytes_read.get();
+            // Fail at the read itself: a regression must not hang or allocate
+            // indefinitely before an assertion after the scanner returns.
+            assert!(
+                start + count <= self.maximum,
+                "reader consumed beyond its bound"
+            );
+            for (index, byte) in bytes[..count].iter_mut().enumerate() {
+                *byte = self.pattern[(start + index) % self.pattern.len()];
+            }
+            self.bytes_read.set(start + count);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn cumulative_budget_is_shared_across_all_artifacts_and_accepts_exact_fit() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/runs/v1-smoke-success");
+        let directory = tempfile::tempdir().unwrap();
+        let mut bytes = 0;
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            bytes += fs::copy(entry.path(), directory.path().join(entry.file_name())).unwrap();
+        }
+        let exact = inspect_with_budget(
+            directory.path(),
+            ReadBudget {
+                remaining: bytes,
+                ..ReadBudget::default()
+            },
+        );
+        assert_eq!(exact["integrity"], "complete", "{exact}");
+        let short = inspect_with_budget(
+            directory.path(),
+            ReadBudget {
+                remaining: bytes - 1,
+                ..ReadBudget::default()
+            },
+        );
+        assert_eq!(short["integrity"], "unsupported", "{short}");
+        assert!(
+            short["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue["code"] == "resource_limit" && issue["file"] == "summary.json")
+        );
+    }
+
+    #[test]
+    fn stream_limits_are_applied_before_visiting_oversized_records() {
+        for (input, total, record, visits, remaining, limited) in [
+            ("{}\n{}\n", 6, 3, 2, 0, false),
+            ("{}\n{}\n", 5, 3, 1, 2, true),
+            ("{}\n{}\n", 6, 2, 0, 6, true),
+            ("{}\n", 3, 3, 1, 0, false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            fs::write(directory.path().join("events.jsonl"), input).unwrap();
+            let mut budget = ReadBudget {
+                remaining: total,
+                record_bytes: record,
+                stopped: false,
+            };
+            let mut diagnostics = Vec::new();
+            let mut count = 0;
+            read_stream(
+                directory.path(),
+                "events.jsonl",
+                &mut budget,
+                &mut diagnostics,
+                |_, _, _| count += 1,
+            );
+            assert_eq!(count, visits);
+            assert_eq!(budget.remaining, remaining);
+            assert_eq!(budget.stopped, limited);
+            assert_eq!(diagnostics.len(), usize::from(limited));
+        }
+    }
+
+    #[test]
+    fn bounded_reader_does_not_drain_an_oversized_unterminated_record() {
+        for (total, record, maximum_read) in [(10000, 64, 81), (64, 10000, 65)] {
+            let count = Cell::new(0);
+            let mut budget = ReadBudget {
+                remaining: total,
+                record_bytes: record,
+                stopped: false,
+            };
+            let mut diagnostics = Vec::new();
+            scan_stream(
+                Counted {
+                    bytes_read: &count,
+                    maximum: maximum_read,
+                    pattern: b" ",
+                },
+                "events.jsonl",
+                &mut budget,
+                &mut diagnostics,
+                |_, _, _| panic!("oversized input must not be parsed"),
+            );
+            assert!(budget.stopped);
+            assert!(count.get() <= maximum_read, "{} bytes read", count.get());
+            assert_eq!(diagnostics[0]["code"], "resource_limit");
+        }
+    }
+
+    #[test]
+    fn document_reader_stops_before_allocating_an_oversized_document() {
+        for (total, record) in [(10000, 64), (64, 10000)] {
+            let count = Cell::new(0);
+            let input = Counted {
+                bytes_read: &count,
+                maximum: 65,
+                pattern: b" ",
+            };
+            let mut budget = ReadBudget {
+                remaining: total,
+                record_bytes: record,
+                stopped: false,
+            };
+            let mut diagnostics = Vec::new();
+            assert!(read_document(input, "manifest.json", &mut budget, &mut diagnostics).is_none());
+            assert_eq!(count.get(), 65);
+            assert!(budget.stopped);
+            assert_eq!(diagnostics[0]["code"], "resource_limit");
+        }
+    }
+
+    #[test]
+    fn diagnostic_saturation_stops_both_parsing_and_visiting() {
+        for pattern in [b"{bad}\n".as_slice(), b"{}\n"] {
+            let count = Cell::new(0);
+            let input = Counted {
+                bytes_read: &count,
+                maximum: MAX_DIAGNOSTICS * pattern.len() + 17,
+                pattern,
+            };
+            let mut budget = ReadBudget {
+                remaining: 100000,
+                record_bytes: 64,
+                stopped: false,
+            };
+            let mut diagnostics = Vec::new();
+            let mut visits = 0;
+            scan_stream(
+                input,
+                "events.jsonl",
+                &mut budget,
+                &mut diagnostics,
+                |_, line, diagnostics| {
+                    visits += 1;
+                    assert!(
+                        visits <= MAX_DIAGNOSTICS,
+                        "visited after diagnostic saturation"
+                    );
+                    issue(
+                        diagnostics,
+                        "unknown_event",
+                        "future observation",
+                        "events.jsonl",
+                        Some(line),
+                    );
+                },
+            );
+            assert_eq!(
+                visits,
+                if pattern == b"{}\n" {
+                    MAX_DIAGNOSTICS
+                } else {
+                    0
+                }
+            );
+            assert_eq!(diagnostics.len(), MAX_DIAGNOSTICS);
+            assert_eq!(diagnostics.last().unwrap()["code"], "resource_limit");
+        }
+    }
+
+    #[test]
+    fn record_limits_count_utf8_crlf_and_json_whitespace_as_bytes() {
+        let document = "{\"schema_version\":1,\"value\":\"é\"} ";
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("config.json"), document).unwrap();
+        for delta in [-1_i64, 0, 1] {
+            let limit = (document.len() as i64 + delta) as u64;
+            let mut budget = ReadBudget {
+                remaining: 1000,
+                record_bytes: limit,
+                stopped: false,
+            };
+            let mut diagnostics = Vec::new();
+            let value = load::<serde_json::Value>(
+                directory.path(),
+                "config.json",
+                &mut budget,
+                &mut diagnostics,
+                |_| Ok(()),
+            );
+            assert_eq!(value.is_some(), delta >= 0);
+            assert_eq!(budget.stopped, delta < 0);
+        }
+        for ending in ["\r\n", "\n", ""] {
+            let input = format!("{{\"x\":\"é\"}}{ending}");
+            for delta in [-1_i64, 0, 1] {
+                let limit = (input.len() as i64 + delta) as u64;
+                let mut budget = ReadBudget {
+                    remaining: 1000,
+                    record_bytes: limit,
+                    stopped: false,
+                };
+                let mut diagnostics = Vec::new();
+                let mut visits = 0;
+                scan_stream(
+                    input.as_bytes(),
+                    "events.jsonl",
+                    &mut budget,
+                    &mut diagnostics,
+                    |_, _, _| visits += 1,
+                );
+                assert_eq!(visits, usize::from(delta >= 0));
+                assert_eq!(budget.stopped, delta < 0);
+            }
+        }
+    }
 
     #[test]
     fn mean_matches_python_integer_division_vectors() {

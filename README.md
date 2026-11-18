@@ -44,7 +44,10 @@ cargo build --release --locked --bin helix-inspect
 The inspector checks record schemas, identities, lifecycle events, phase timings,
 and summary consistency. It prints JSON and exits 0 only for a complete successful
 run. It does not execute models or verify opaque workload outputs. JSONL is read
-line by line; memory still grows with request/phase identities and diagnostics.
+line by line. Input is limited to 64 MiB cumulatively and 1 MiB per JSON file
+or physical JSONL line (including newline). Exceeding either limit or reaching
+256 diagnostics stops inspection with `unsupported` and a `resource_limit` diagnostic.
+These cap input and retained evidence; they are not a 64 MiB process-memory guarantee.
 Counters and duration sums above `u64::MAX` are reported as unsupported; JSON
 nesting is limited to 128 levels. The Python CLI remains available.
 Rust enforces numeric types, nonnegative counters/device integers, and UTC

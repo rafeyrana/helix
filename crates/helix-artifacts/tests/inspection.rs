@@ -769,3 +769,95 @@ fn timestamp_output_matches_python_microsecond_precision() {
     });
     assert!(has_code(&inspect_run(directory.path()), "invalid_record"));
 }
+
+#[test]
+fn oversized_files_and_unterminated_lines_stop_with_resource_diagnostics() {
+    for file in ["manifest.json", "events.jsonl", "results.jsonl"] {
+        let directory = copy_fixture("v1-smoke-success");
+        // Sparse input is deliberately far larger than the permitted record.
+        fs::File::create(directory.path().join(file))
+            .unwrap()
+            .set_len(64 * 1024 * 1024)
+            .unwrap();
+        let report = inspect_run(directory.path());
+        assert_eq!(report["integrity"], "unsupported", "{file}: {report}");
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue["code"] == "resource_limit" && issue["file"] == file)
+        );
+    }
+}
+
+#[test]
+fn diagnostic_flood_is_capped_and_cannot_look_complete_or_incomplete() {
+    for running in [false, true] {
+        let directory = copy_fixture("v1-smoke-success");
+        if running {
+            edit_record(directory.path(), "manifest.json", |record| {
+                record["status"] = json!("running");
+                record["finished_at_utc"] = Value::Null;
+            });
+        }
+        fs::write(
+            directory.path().join("events.jsonl"),
+            "{bad}\n".repeat(10000),
+        )
+        .unwrap();
+        let report = inspect_run(directory.path());
+        assert_eq!(report["integrity"], "unsupported", "{report}");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 256);
+        assert_eq!(diagnostics[255]["code"], "resource_limit");
+        assert_eq!(diagnostics[255]["line"], 256);
+    }
+}
+
+#[test]
+fn warning_limit_and_unread_tail_cannot_hide_failures() {
+    for warnings in [255, 256] {
+        let directory = copy_fixture("v1-smoke-success");
+        edit_stream(directory.path(), "events.jsonl", |rows| {
+            let terminal = rows.pop().unwrap();
+            let mut future = rows.last().unwrap().clone();
+            future["kind"] = json!("future.observation");
+            for _ in 0..warnings {
+                rows.push(future.clone());
+            }
+            rows.push(terminal);
+            for (index, row) in rows.iter_mut().enumerate() {
+                row["seq"] = json!(index);
+            }
+        });
+        let report = inspect_run(directory.path());
+        assert_eq!(
+            report["integrity"],
+            if warnings == 255 {
+                "complete"
+            } else {
+                "unsupported"
+            }
+        );
+        let mut bytes = fs::read(directory.path().join("events.jsonl")).unwrap();
+        bytes.extend_from_slice(b"{bad}\n");
+        bytes.extend(std::iter::repeat_n(b' ', 1024 * 1024 + 1));
+        fs::write(directory.path().join("events.jsonl"), bytes).unwrap();
+        let report = inspect_run(directory.path());
+        assert_eq!(report["integrity"], "unsupported");
+        assert!(has_code(&report, "resource_limit"));
+    }
+    let directory = copy_fixture("v1-smoke-success");
+    let mut bytes = fs::read(directory.path().join("events.jsonl")).unwrap();
+    bytes.extend(std::iter::repeat_n(b' ', 1024 * 1024 + 1));
+    fs::write(directory.path().join("events.jsonl"), bytes).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_helix-inspect"))
+        .arg(directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["integrity"], "unsupported");
+    assert!(has_code(&report, "resource_limit"));
+}
