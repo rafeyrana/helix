@@ -13,7 +13,17 @@ from helix.devices import tensor_runtime
 
 def environment(cwd: Path) -> dict:
     dependencies = {}
-    for name in ("pydantic", "typer", "torch", "numpy", "transformers", "vllm", "sglang"):
+    for name in (
+        "pydantic",
+        "typer",
+        "torch",
+        "numpy",
+        "transformers",
+        "huggingface-hub",
+        "safetensors",
+        "vllm",
+        "sglang",
+    ):
         try:
             dependencies[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:

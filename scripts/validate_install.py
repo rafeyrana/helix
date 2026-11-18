@@ -23,6 +23,11 @@ def main():
     executable = str(Path(sys.executable).parent / "helix")
     with tempfile.TemporaryDirectory(prefix="helix-install-") as temporary:
         cwd = Path(temporary)
+        available = subprocess.run(
+            [executable, "bench", "list"], cwd=cwd, check=True, text=True, capture_output=True
+        )
+        if "model-smoke" not in available.stdout:
+            raise SystemExit("Installed CLI is missing the model workload registration")
         run = run_json(
             [
                 executable,

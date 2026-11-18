@@ -13,6 +13,7 @@ dependencies = ["pydantic>=2.10,<3", "typer>=0.15,<1"]
 helix = "helix.cli:app"
 
 [project.optional-dependencies]
+models = ["transformers==5.23.0", "huggingface-hub==2.4.0", "safetensors==0.8.0"]
 cpu = ["torch==2.11.0", "numpy>=2,<3"]
 cuda = ["torch==2.11.0; sys_platform == 'linux' and platform_machine == 'x86_64'", "numpy>=2,<3"]
 
@@ -43,7 +44,7 @@ explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["tensor: requires PyTorch", "gpu: executes on an available accelerator"]
+markers = ["tensor: requires PyTorch", "gpu: executes on an available accelerator", "model: executes a pinned real checkpoint; requires an explicitly prepared cache"]
 
 [tool.ruff]
 target-version = "py312"

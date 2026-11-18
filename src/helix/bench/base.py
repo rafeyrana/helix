@@ -27,6 +27,7 @@ class CaseContext:
     def __init__(self, request_id: str, sink: EventSink, clock: HostClock):
         self.request_id, self.sink, self.clock = request_id, sink, clock
         self.phases: list[Phase] = []
+        self.outputs: dict = {}
         self.next_phase_id = 0
 
     @contextmanager
@@ -60,9 +61,10 @@ class CaseContext:
             try:
                 if synchronize:
                     synchronize()
-            except Exception as error:
+            except (Exception, KeyboardInterrupt) as error:
                 synchronization_error = error
-                status = "failed" if original is None else status
+                if original is None:
+                    status = "cancelled" if isinstance(error, KeyboardInterrupt) else "failed"
             duration = elapsed_ns(start, self.clock.now_ns())
             phase = Phase(
                 phase_id=phase_id, name=name, status=status, duration_ns=duration, clock=clock_kind
