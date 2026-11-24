@@ -1,4 +1,4 @@
-use chrono::{DateTime, SecondsFormat, Timelike, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Timelike, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -22,6 +22,9 @@ fn optional_utc<'de, D: Deserializer<'de>>(
 
 fn parse_utc(text: &str) -> Result<DateTime<Utc>, String> {
     let timestamp = DateTime::parse_from_rfc3339(text).map_err(|error| error.to_string())?;
+    if !(1..=9999).contains(&timestamp.year()) {
+        return Err("Timestamp year is outside Python's v1 datetime range".into());
+    }
     if timestamp.offset().local_minus_utc() != 0 {
         return Err("Timestamps must be timezone-aware UTC".into());
     }

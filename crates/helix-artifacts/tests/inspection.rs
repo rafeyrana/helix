@@ -244,6 +244,31 @@ fn timestamps_must_have_a_utc_offset() {
 }
 
 #[test]
+fn year_zero_is_rejected_in_required_and_optional_timestamps() {
+    for (file, field) in [
+        ("manifest.json", "started_at_utc"),
+        ("manifest.json", "finished_at_utc"),
+        ("summary.json", "started_at_utc"),
+        ("summary.json", "finished_at_utc"),
+        ("events.jsonl", "timestamp_utc"),
+    ] {
+        let directory = copy_fixture("v1-smoke-success");
+        if file == "events.jsonl" {
+            edit_stream(directory.path(), file, |rows| {
+                rows[0][field] = json!("0000-01-01T00:00:00Z");
+            });
+        } else {
+            edit_record(directory.path(), file, |record| {
+                record[field] = json!("0000-01-01T00:00:00Z");
+            });
+        }
+        let report = inspect_run(directory.path());
+        assert_eq!(report["integrity"], "invalid", "{file}/{field}: {report}");
+        assert!(has_code(&report, "invalid_record"));
+    }
+}
+
+#[test]
 fn event_order_and_duplicate_results_are_rejected() {
     let directory = copy_fixture("v1-smoke-success");
     edit_stream(directory.path(), "events.jsonl", |rows| {
@@ -744,6 +769,8 @@ fn status_and_device_fields_require_strings() {
 #[test]
 fn timestamp_output_matches_python_microsecond_precision() {
     for (input, expected) in [
+        ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00Z"),
+        ("9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z"),
         ("2026-10-04T00:00:00.123000Z", "2026-10-04T00:00:00.123000Z"),
         (
             "2026-10-04T00:00:00.123456789Z",
