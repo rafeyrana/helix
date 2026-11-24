@@ -10,6 +10,7 @@ build/
 /artifacts/
 /models/
 /reports/
+/target/
 .env
 .env.*
 .DS_Store
