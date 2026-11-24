@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -gt 1 ]]; then
-    printf 'Usage: bash scripts/setup_environment.sh [cpu|cuda]\n' >&2
+if [[ $# -gt 2 ]] || [[ $# -eq 2 && "$2" != --models ]]; then
+    printf 'Usage: bash scripts/setup_environment.sh [cpu|cuda] [--models]\n' >&2
     exit 2
 fi
 mode="${1:-cpu}"
 case "$mode" in
     cpu|cuda) ;;
     -h|--help)
-        printf 'Usage: bash scripts/setup_environment.sh [cpu|cuda]\n'
+        printf 'Usage: bash scripts/setup_environment.sh [cpu|cuda] [--models]\n'
         printf 'HELIX_RUNTIME_DIR can select an absolute external runtime directory.\n'
         exit 0
         ;;
@@ -47,7 +47,11 @@ export UV_CACHE_DIR="$runtime/cache"
 python_version="$(tr -d '\r\n' < "$repo/.python-version")"
 
 "$uv" python install "$python_version"
-"$uv" sync --project "$repo" --locked --extra "$mode" --python "$python_version"
+extras=(--extra "$mode")
+if [[ "${2:-}" == --models ]]; then
+    extras+=(--extra models)
+fi
+"$uv" sync --project "$repo" --locked "${extras[@]}" --python "$python_version"
 
 printf '\nEnvironment ready. Activate it with:\n'
 printf 'source "%s/bin/activate"\n' "$UV_PROJECT_ENVIRONMENT"

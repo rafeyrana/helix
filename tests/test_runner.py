@@ -11,6 +11,75 @@ from helix.bench.workloads import Smoke
 from helix.config import resolve_config
 
 
+@pytest.mark.parametrize("error_type", [ValueError, KeyboardInterrupt])
+@pytest.mark.parametrize("stage", ["download", "load", "warmup", "generate"])
+def test_partial_observations_survive_stage_failure(config, error_type, stage):
+    stages = ["download", "load", "warmup", "generate"]
+
+    class Observed(Smoke):
+        def execute(self, case, context):
+            context.outputs["model"] = {"revision": "pinned"}
+            context.outputs["completed"] = []
+            for name in stages:
+                with context.phase(name):
+                    if name == stage:
+                        raise error_type("injected stage failure")
+                context.outputs["completed"].append(name)
+            return {}
+
+    directory, summary = run_benchmark(config, Observed("cpu"))
+    assert summary.status == ("cancelled" if error_type is KeyboardInterrupt else "failed")
+    rows = read_jsonl(directory / "results.jsonl")[0]
+    assert len(rows) == 1
+    assert rows[0]["outputs"]["model"] == {"revision": "pinned"}
+    assert rows[0]["outputs"]["completed"] == stages[: stages.index(stage)]
+    assert rows[0]["phases"][-1]["status"] == summary.status
+    assert inspect_run(directory)["integrity"] == "complete"
+
+
+def test_returned_outputs_override_partial_values_without_cross_case_leaks(config):
+    class Observed(Smoke):
+        shared = []
+
+        def execute(self, case, context):
+            assert context.outputs == {}
+            self.shared.append(case.index)
+            context.outputs.update({"value": "partial", "indices": self.shared})
+            return {"value": "final"}
+
+    directory, _ = run_benchmark(config, Observed("cpu"))
+    rows = read_jsonl(directory / "results.jsonl")[0]
+    assert [row["outputs"]["indices"] for row in rows] == [[0], [0, 1], [0, 1, 2]]
+    assert all(row["outputs"]["value"] == "final" for row in rows)
+
+
+@pytest.mark.parametrize("body_error", [None, ValueError, KeyboardInterrupt])
+@pytest.mark.parametrize("sync_error", [RuntimeError, KeyboardInterrupt])
+def test_final_synchronization_preserves_phase_and_original_outcome(config, body_error, sync_error):
+    class InterruptedSync(Smoke):
+        def execute(self, case, context):
+            calls = 0
+
+            def synchronize():
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise sync_error("synchronization error")
+
+            with context.phase("execution", synchronize=synchronize):
+                if body_error:
+                    raise body_error("body error")
+            return {}
+
+    directory, summary = run_benchmark(config, InterruptedSync("cpu"))
+    expected = body_error or sync_error
+    assert summary.error.type == expected.__name__
+    assert summary.status == ("cancelled" if expected is KeyboardInterrupt else "failed")
+    row = read_jsonl(directory / "results.jsonl")[0][0]
+    assert row["phases"][0]["status"] == summary.status
+    assert inspect_run(directory)["integrity"] == "complete"
+
+
 class JumpingWallClock:
     counter = 0
     wall = 0

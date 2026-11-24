@@ -86,9 +86,9 @@ def run_benchmark(
                 sink.emit("case.started", rid, case_index=case.index)
                 context = CaseContext(rid, sink, clock)
                 case_start = clock.now_ns()
-                outcome, case_status, case_error = {}, "succeeded", None
+                outcome, case_status, case_error = context.outputs, "succeeded", None
                 try:
-                    outcome = workload.execute(case, context)
+                    outcome.update(workload.execute(case, context))
                     if any(phase.status != "succeeded" for phase in context.phases):
                         raise RuntimeError("Workload returned success after a non-successful phase")
                 except ArtifactError:

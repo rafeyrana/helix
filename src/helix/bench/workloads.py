@@ -4,6 +4,7 @@ from collections.abc import Iterator
 
 from helix.artifacts import json_bytes
 from helix.bench.base import CaseContext, WorkloadCase
+from helix.bench.model import ModelSmoke
 from helix.config import BenchmarkConfig
 from helix.devices import host_device, tensor_runtime
 from helix.schemas import DeviceChoice, WorkloadInfo
@@ -75,4 +76,4 @@ class TensorSmoke(Smoke):
         }
 
 
-WORKLOADS = {"smoke": Smoke, "tensor-smoke": TensorSmoke}
+WORKLOADS = {"smoke": Smoke, "tensor-smoke": TensorSmoke, "model-smoke": ModelSmoke}

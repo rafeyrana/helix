@@ -99,7 +99,7 @@ jobs:
     name: Package
     needs: [rust, test]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -124,6 +124,38 @@ jobs:
         run: |
           tar -xzf "$RUNNER_TEMP/rust-artifact/helix-inspect.tar.gz" -C "$RUNNER_TEMP/rust-artifact"
           "$RUNNER_TEMP/wheel-env/bin/python" scripts/validate_inspector.py --inspector "$RUNNER_TEMP/rust-artifact/helix-inspect" --runs-dir "$RUNNER_TEMP/conformance-runs"
+      - name: Install locked model environment and wheel
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/model-env
+        run: |
+          uv sync --locked --extra cpu --extra models
+          uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --reinstall --no-deps dist/*.whl
+      - name: Validate pinned real model from installed wheel
+        env:
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+        run: |
+          "$RUNNER_TEMP/model-env/bin/python" scripts/validate_model.py --installed --device cpu --cache-dir "$RUNNER_TEMP/model-cache" --runs-dir "$RUNNER_TEMP/model-runs" > "$RUNNER_TEMP/model-validation.json"
+          run_dir=$("$RUNNER_TEMP/model-env/bin/python" -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"] + "/model-validation.json"))["run"]["path"])')
+          "$RUNNER_TEMP/model-env/bin/python" scripts/validate_inspector.py --inspector "$RUNNER_TEMP/rust-artifact/helix-inspect" --runs-dir "$RUNNER_TEMP/model-conformance" --existing-run "$run_dir"
+      - name: Test real model limits and failure cleanup
+        env:
+          HELIX_TEST_MODEL_CACHE: ${{ runner.temp }}/model-cache
+          HF_HOME: ${{ runner.temp }}/model-cache/hub-runtime
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+        run: >-
+          "$RUNNER_TEMP/model-env/bin/python" -m pytest -q tests/test_model_execution.py
+          --junitxml="$RUNNER_TEMP/model-tests.xml"
+      - name: Save model evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: model-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/model-validation.json
+            ${{ runner.temp }}/model-tests.xml
+            ${{ runner.temp }}/model-runs
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Deliver verified wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
