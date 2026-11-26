@@ -26,7 +26,7 @@ def main():
         available = subprocess.run(
             [executable, "bench", "list"], cwd=cwd, check=True, text=True, capture_output=True
         )
-        if "model-smoke" not in available.stdout:
+        if any(name not in available.stdout for name in ("model-smoke", "decode-check")):
             raise SystemExit("Installed CLI is missing the model workload registration")
         run = run_json(
             [

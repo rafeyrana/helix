@@ -19,6 +19,9 @@ def main():
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--runs-dir", type=Path, required=True)
     parser.add_argument("--installed", action="store_true")
+    parser.add_argument(
+        "--workload", choices=("model-smoke", "decode-check"), default="model-smoke"
+    )
     args = parser.parse_args()
     package = Path(helix.__file__).resolve()
     if args.installed and not package.is_relative_to(Path(sys.prefix).resolve()):
@@ -28,6 +31,7 @@ def main():
     profile = reference_profile()
     snapshot = download_snapshot(profile, cache, offline=False)
     verify_snapshot(profile, snapshot)
+    model_config = json.loads((snapshot / "config.json").read_text())
     env = os.environ | {
         "HELIX_MODEL_CACHE": str(cache),
         "HELIX_MODEL_OFFLINE": "1",
@@ -43,7 +47,7 @@ def main():
                 *command,
                 "bench",
                 "run",
-                "model-smoke",
+                args.workload,
                 "--cases",
                 "2",
                 "--device",
@@ -74,6 +78,15 @@ def main():
             "warmup",
             "generate",
         ]
+        if args.workload == "decode-check":
+            for mode in ("cached", "uncached"):
+                expected_phases.append(f"{mode}.validate")
+                for index in range(len(output["generated_token_ids"])):
+                    expected_phases += [
+                        f"{mode}.prefill" if index == 0 else f"{mode}.decode",
+                        f"{mode}.observe",
+                    ]
+            expected_phases.append("compare")
         if [phase["name"] for phase in row["phases"]] != expected_phases:
             raise SystemExit("Missing preparation or generation evidence")
         if any(phase["status"] != "succeeded" for phase in row["phases"]):
@@ -99,6 +112,41 @@ def main():
             raise SystemExit("Generated first token differs from the direct forward oracle")
         if len(tokens) > output["generation"]["max_new_tokens"] or output["dtype"] != "float32":
             raise SystemExit("Generation violates the supported output/dtype profile")
+        if args.workload == "decode-check":
+            comparison = output["comparison"]
+            if comparison["tokens_equal"] is not True or comparison["logits_close"] is not True:
+                raise SystemExit("Manual decoding did not match the oracle")
+            width = len(output["input_token_ids"])
+            heads = model_config["num_key_value_heads"]
+            head_dim = model_config["hidden_size"] // model_config["num_attention_heads"]
+            layer_count = model_config["num_hidden_layers"]
+            for mode in ("cached", "uncached"):
+                manual = output["manual"][mode]
+                if manual["generated_token_ids"] != tokens or len(manual["steps"]) != len(tokens):
+                    raise SystemExit("Manual token/forward count differs from library generation")
+                for index, step in enumerate(manual["steps"]):
+                    expected_query = 1 if mode == "cached" and index else width + index
+                    if (
+                        step["query_tokens"] != expected_query
+                        or step["attention_tokens"] != width + index
+                    ):
+                        raise SystemExit("Manual forward accounting differs")
+                    if mode == "cached":
+                        kv = step["kv"]
+                        shape = [1, heads, width + index, head_dim]
+                        if (
+                            kv["sequence_tokens"] != width + index
+                            or kv["logical_bytes"]
+                            != 2 * layer_count * heads * (width + index) * head_dim * 4
+                            or len(kv["layers"]) != layer_count
+                            or any(
+                                layer["key_shape"] != shape or layer["value_shape"] != shape
+                                for layer in kv["layers"]
+                            )
+                        ):
+                            raise SystemExit("Observed KV state violates GQA accounting")
+                    elif step["kv"] is not None:
+                        raise SystemExit("Uncached execution reported a KV cache")
     print(
         json.dumps({"package": str(package), "run": run, "inspection": inspection}, sort_keys=True)
     )

@@ -130,20 +130,22 @@ jobs:
         run: |
           uv sync --locked --extra cpu --extra models
           uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --reinstall --no-deps dist/*.whl
-      - name: Validate pinned real model from installed wheel
+      - name: Validate model generation and manual decoding from installed wheel
         env:
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
         run: |
-          "$RUNNER_TEMP/model-env/bin/python" scripts/validate_model.py --installed --device cpu --cache-dir "$RUNNER_TEMP/model-cache" --runs-dir "$RUNNER_TEMP/model-runs" > "$RUNNER_TEMP/model-validation.json"
-          run_dir=$("$RUNNER_TEMP/model-env/bin/python" -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"] + "/model-validation.json"))["run"]["path"])')
-          "$RUNNER_TEMP/model-env/bin/python" scripts/validate_inspector.py --inspector "$RUNNER_TEMP/rust-artifact/helix-inspect" --runs-dir "$RUNNER_TEMP/model-conformance" --existing-run "$run_dir"
+          for workload in model-smoke decode-check; do
+            "$RUNNER_TEMP/model-env/bin/python" scripts/validate_model.py --installed --workload "$workload" --device cpu --cache-dir "$RUNNER_TEMP/model-cache" --runs-dir "$RUNNER_TEMP/model-runs" > "$RUNNER_TEMP/$workload-validation.json"
+            run_dir=$("$RUNNER_TEMP/model-env/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["run"]["path"])' "$RUNNER_TEMP/$workload-validation.json")
+            "$RUNNER_TEMP/model-env/bin/python" scripts/validate_inspector.py --inspector "$RUNNER_TEMP/rust-artifact/helix-inspect" --runs-dir "$RUNNER_TEMP/model-conformance" --existing-run "$run_dir"
+          done
       - name: Test real model limits and failure cleanup
         env:
           HELIX_TEST_MODEL_CACHE: ${{ runner.temp }}/model-cache
           HF_HOME: ${{ runner.temp }}/model-cache/hub-runtime
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
         run: >-
-          "$RUNNER_TEMP/model-env/bin/python" -m pytest -q tests/test_model_execution.py
+          "$RUNNER_TEMP/model-env/bin/python" -m pytest -q -m model
           --junitxml="$RUNNER_TEMP/model-tests.xml"
       - name: Save model evidence
         if: always()
@@ -151,7 +153,8 @@ jobs:
         with:
           name: model-evidence-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/model-validation.json
+            ${{ runner.temp }}/model-smoke-validation.json
+            ${{ runner.temp }}/decode-check-validation.json
             ${{ runner.temp }}/model-tests.xml
             ${{ runner.temp }}/model-runs
           if-no-files-found: ignore
