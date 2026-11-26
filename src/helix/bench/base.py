@@ -59,27 +59,35 @@ class CaseContext:
         finally:
             synchronization_error = None
             try:
-                if synchronize:
-                    synchronize()
-            except (Exception, KeyboardInterrupt) as error:
-                synchronization_error = error
-                if original is None:
-                    status = "cancelled" if isinstance(error, KeyboardInterrupt) else "failed"
-            duration = elapsed_ns(start, self.clock.now_ns())
-            phase = Phase(
-                phase_id=phase_id, name=name, status=status, duration_ns=duration, clock=clock_kind
-            )
-            self.phases.append(phase)
-            self.sink.emit(
-                "phase.finished",
-                self.request_id,
-                **{
-                    "phase_id": phase_id,
-                    "phase": name,
-                    "status": status,
-                    "duration_ns": duration,
-                    "clock": clock_kind,
-                },
-            )
-            if synchronization_error is not None and original is None:
-                raise synchronization_error
+                try:
+                    if synchronize:
+                        synchronize()
+                except (Exception, KeyboardInterrupt) as error:
+                    synchronization_error = error
+                    if original is None:
+                        status = "cancelled" if isinstance(error, KeyboardInterrupt) else "failed"
+                duration = elapsed_ns(start, self.clock.now_ns())
+                phase = Phase(
+                    phase_id=phase_id,
+                    name=name,
+                    status=status,
+                    duration_ns=duration,
+                    clock=clock_kind,
+                )
+                self.phases.append(phase)
+                self.sink.emit(
+                    "phase.finished",
+                    self.request_id,
+                    **{
+                        "phase_id": phase_id,
+                        "phase": name,
+                        "status": status,
+                        "duration_ns": duration,
+                        "clock": clock_kind,
+                    },
+                )
+                if synchronization_error is not None and original is None:
+                    raise synchronization_error
+            finally:
+                # Exceptions retain traceback frames and their model/cache locals.
+                original = synchronization_error = None

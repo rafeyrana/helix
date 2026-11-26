@@ -1,7 +1,5 @@
 import gc
-import os
 import weakref
-from pathlib import Path
 
 import pytest
 
@@ -10,25 +8,9 @@ from helix.bench.base import WorkloadCase
 from helix.bench.inspect import inspect_run
 from helix.bench.model import PROMPT, ModelSmoke
 from helix.bench.runner import run_benchmark
-from helix.models import download_snapshot, reference_profile, verify_snapshot
+from helix.models import reference_profile
 
 pytestmark = [pytest.mark.model, pytest.mark.tensor]
-
-
-@pytest.fixture
-def model_snapshot(monkeypatch):
-    cache = os.environ.get("HELIX_TEST_MODEL_CACHE")
-    if cache is None:
-        pytest.skip("Set HELIX_TEST_MODEL_CACHE to a prepared pinned checkpoint cache")
-    # An explicitly requested integration run must fail on missing dependencies/weights.
-    monkeypatch.setenv("HELIX_MODEL_CACHE", cache)
-    monkeypatch.setenv("HELIX_MODEL_OFFLINE", "1")
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
-    profile = reference_profile()
-    snapshot = download_snapshot(profile, Path(cache), offline=True)
-    verify_snapshot(profile, snapshot)
-    return snapshot
 
 
 @pytest.mark.parametrize("allowance", [1, 16, 0, 17, True])

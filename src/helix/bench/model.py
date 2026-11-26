@@ -61,7 +61,6 @@ class ModelSmoke:
         tokenizer = None
         inputs = None
         warmup = None
-        generated = None
         try:
             with context.phase(
                 "load", synchronize=self.runtime.synchronize, clock_kind=self.device.timing_mode
@@ -134,36 +133,42 @@ class ModelSmoke:
                     first_token = int(warmup.logits[0, -1].argmax().item())
                 context.outputs["warmup_first_token_id"] = first_token
                 warmup = None
-                with context.phase(
-                    "generate",
-                    synchronize=self.runtime.synchronize,
-                    clock_kind=self.device.timing_mode,
-                ):
-                    generated = model.generate(
-                        **inputs,
-                        **context.outputs["generation"],
-                        return_dict_in_generate=True,
-                        output_logits=True,
-                    )
-                    if generated.sequences.device.type != self.device.resolved:
-                        raise RuntimeError("Generated tokens are on a different device")
-                    tokens = generated.sequences[0, prompt_tokens:].tolist()
-                    if len(generated.logits) != len(tokens) or any(
-                        logits.device.type != self.device.resolved
-                        or not bool(torch.isfinite(logits).all().item())
-                        for logits in generated.logits
-                    ):
-                        raise RuntimeError("Generation logits are missing, non-finite or misplaced")
-                    if not 1 <= len(tokens) <= limit or tokens[0] != first_token:
-                        raise RuntimeError("Generation violates length or first-token oracle")
-                    if len(tokens) < limit and tokens[-1] != tokenizer.eos_token_id:
-                        raise RuntimeError("Generation stopped before its limit without EOS")
-            return {
-                "generated_token_ids": tokens,
-                "text": tokenizer.decode(tokens, skip_special_tokens=True),
-                "tensor_device": str(generated.sequences.device),
-                "finish_reason": "eos" if tokens[-1] == tokenizer.eos_token_id else "length",
-            }
+                return self.generate(model, tokenizer, inputs, context, first_token)
         finally:
             # Drop owned references, including a warmup KV cache, on failure too.
-            model = tokenizer = inputs = warmup = generated = None
+            model = tokenizer = inputs = warmup = None
+
+    def generate(self, model, tokenizer, inputs, context, first_token):
+        torch = self.runtime.torch
+        prompt_tokens = inputs.input_ids.shape[1]
+        limit = context.outputs["generation"]["max_new_tokens"]
+        with context.phase(
+            "generate",
+            synchronize=self.runtime.synchronize,
+            clock_kind=self.device.timing_mode,
+        ):
+            generated = model.generate(
+                **inputs,
+                **context.outputs["generation"],
+                return_dict_in_generate=True,
+                output_logits=True,
+            )
+            if generated.sequences.device.type != self.device.resolved:
+                raise RuntimeError("Generated tokens are on a different device")
+            tokens = generated.sequences[0, prompt_tokens:].tolist()
+            if len(generated.logits) != len(tokens) or any(
+                logits.device.type != self.device.resolved
+                or not bool(torch.isfinite(logits).all().item())
+                for logits in generated.logits
+            ):
+                raise RuntimeError("Generation logits are missing, non-finite or misplaced")
+            if not 1 <= len(tokens) <= limit or tokens[0] != first_token:
+                raise RuntimeError("Generation violates length or first-token oracle")
+            if len(tokens) < limit and tokens[-1] != tokenizer.eos_token_id:
+                raise RuntimeError("Generation stopped before its limit without EOS")
+        return {
+            "generated_token_ids": tokens,
+            "text": tokenizer.decode(tokens, skip_special_tokens=True),
+            "tensor_device": str(generated.sequences.device),
+            "finish_reason": "eos" if tokens[-1] == tokenizer.eos_token_id else "length",
+        }

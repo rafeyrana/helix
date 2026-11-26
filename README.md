@@ -1,8 +1,7 @@
 # Helix
 
-Experiments for LLM inference engineering: device validation, pinned model
-execution, and inspectable run evidence. Serving and KV-cache experiments are
-not implemented yet.
+Experiments for LLM inference engineering: pinned model execution, manual decoding,
+KV-cache inspection and reproducible run evidence. Serving is not implemented yet.
 
 ## Run
 
@@ -13,6 +12,7 @@ bash scripts/setup_environment.sh cpu --models
 # Activate the environment printed by setup.
 helix bench list
 helix bench run model-smoke --cases 1 --device cpu --json
+helix bench run decode-check --cases 1 --device cpu --json
 ```
 
 Omit `--models` for host/tensor workloads. The macOS CPU environment also supports
@@ -25,6 +25,13 @@ attention, and generates at most 16 greedy tokens. It checks the first token
 against a direct forward pass and every generation step for finite logits.
 Each case loads a fresh model; filesystem caches remain warm. Download, load,
 warmup and generation are recorded separately. Timings include validation overhead.
+
+`decode-check` compares library generation with manual cached and uncached decoding.
+It checks token equality and per-step logits, and records actual KV layer shapes,
+dtype, device and logical bytes. The reference loop supports one request with
+contiguous left padding; right padding is rejected. Prefill and decode forwards
+have separate synchronized spans. Logical KV bytes do not measure allocator usage
+or physical residency; these validation runs are not serving throughput benchmarks.
 
 Weights (~270 MB) default to `~/.cache/helix/models`. Set `HELIX_MODEL_CACHE` to an
 absolute directory outside iCloud; after download, `HELIX_MODEL_OFFLINE=1` requires
@@ -60,6 +67,6 @@ python scripts/validate_hardware.py --device cpu
 
 [CI](.github/workflows/ci.yml) runs Linux/macOS CPU and Rust checks, bare-wheel
 installation, inspector parity, and installed-wheel real-model tests for generation,
-limits, corruption and failure/cancellation cleanup. Tests requiring an explicitly
+cached/uncached decoding, limits and failure/cancellation cleanup. Tests requiring an explicitly
 prepared checkpoint use `HELIX_TEST_MODEL_CACHE`. Skipped hardware tests are not
 hardware qualification. All jobs must pass; there is no automated deployment.
